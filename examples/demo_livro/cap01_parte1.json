@@ -1,0 +1,109 @@
+{
+  "metadata": {
+    "book_title": "Arquitetura Prática com FastAPI e PostgreSQL",
+    "author": "Almeida",
+    "language": "pt-BR",
+    "mode": "part",
+    "chapter_number": 1,
+    "chapter_title": "Fundamentos do Ciclo de Requisição HTTP",
+    "chapter_summary": "Entenda o caminho completo de uma requisição desde o cliente até o banco de dados, separando validação, regras de negócio e persistência.",
+    "learning_objectives": [
+      "Dominar o modelo mental de camadas em APIs Python assíncronas",
+      "Evitar acoplamento entre schemas HTTP e modelos de banco",
+      "Aplicar validação estrita com Pydantic antes de tocar o banco"
+    ],
+    "part_number": 1,
+    "part_title": "Visão Geral, Problema Real e Modelo Mental",
+    "part_summary": "Por que APIs simples viram monólitos difíceis de testar e como estruturar fronteiras claras desde o dia 1.",
+    "reading_time": "~60 min",
+    "brand_primary": "#1E3A8A",
+    "brand_secondary": "#0F766E",
+    "brand_accent": "#F59E0B",
+    "brand_ink": "#0B1220",
+    "brand_muted": "#475569",
+    "brand_line": "#CBD5E1",
+    "brand_paper": "#FFFFFF",
+    "brand_tint": "#F1F5F9",
+    "font_title": "IBM Plex Sans",
+    "font_body": "IBM Plex Serif",
+    "font_mono": "IBM Plex Mono"
+  },
+  "content": [
+    {
+      "type": "heading",
+      "level": 1,
+      "text": "0.1 Visão geral desta parte"
+    },
+    {
+      "type": "paragraph",
+      "text": "Nesta parte vamos construir o **modelo mental central** de uma API em produção usando `FastAPI`, separando *fronteiras de entrada*, *casos de uso* e *persistência*."
+    },
+    {
+      "type": "callout",
+      "kind": "problema",
+      "title": "Quando a rota vira depósito de tudo",
+      "text": "É comum começar escrevendo SQL, validação manual e regras de negócio dentro da mesma função de rota. Após 20 endpoints, qualquer mudança no contrato HTTP quebra testes de banco e vice-versa."
+    },
+    {
+      "type": "callout",
+      "kind": "modelo_mental",
+      "title": "A fronteira como alfândega",
+      "text": "Pense na camada HTTP como uma **alfândega**: nada entra no domínio sem passaporte validado (`Pydantic`), e nada sai sem tradução explícita para um schema de resposta."
+    },
+    {
+      "type": "heading",
+      "level": 1,
+      "text": "Arquitetura do fluxo de requisição"
+    },
+    {
+      "type": "diagram",
+      "caption": "Fluxo de camadas entre Cliente, FastAPI e PostgreSQL",
+      "width": "95%",
+      "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 680 140\"><rect x=\"10\" y=\"35\" width=\"130\" height=\"70\" rx=\"8\" fill=\"#EEF2FF\" stroke=\"#1E3A8A\" stroke-width=\"2\"/><text x=\"75\" y=\"68\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"13\" font-weight=\"bold\" fill=\"#0B1220\">Cliente HTTP</text><text x=\"75\" y=\"88\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"11\" fill=\"#475569\">JSON + Header</text><line x1=\"140\" y1=\"70\" x2=\"190\" y2=\"70\" stroke=\"#F59E0B\" stroke-width=\"2.5\"/><rect x=\"190\" y=\"35\" width=\"145\" height=\"70\" rx=\"8\" fill=\"#ECFDF5\" stroke=\"#0F766E\" stroke-width=\"2\"/><text x=\"262\" y=\"68\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"13\" font-weight=\"bold\" fill=\"#0B1220\">Router + Schema</text><text x=\"262\" y=\"88\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"11\" fill=\"#475569\">Validação Pydantic</text><line x1=\"335\" y1=\"70\" x2=\"385\" y2=\"70\" stroke=\"#F59E0B\" stroke-width=\"2.5\"/><rect x=\"385\" y=\"35\" width=\"130\" height=\"70\" rx=\"8\" fill=\"#FFFBEB\" stroke=\"#D97706\" stroke-width=\"2\"/><text x=\"450\" y=\"68\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"13\" font-weight=\"bold\" fill=\"#0B1220\">Serviço</text><text x=\"450\" y=\"88\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"11\" fill=\"#475569\">Regra de Negócio</text><line x1=\"515\" y1=\"70\" x2=\"555\" y2=\"70\" stroke=\"#F59E0B\" stroke-width=\"2.5\"/><rect x=\"555\" y=\"35\" width=\"115\" height=\"70\" rx=\"8\" fill=\"#F1F5F9\" stroke=\"#1E3A8A\" stroke-width=\"2\"/><text x=\"612\" y=\"68\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"13\" font-weight=\"bold\" fill=\"#0B1220\">PostgreSQL</text><text x=\"612\" y=\"88\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"11\" fill=\"#475569\">Persistência</text></svg>"
+    },
+    {
+      "type": "heading",
+      "level": 1,
+      "text": "Exemplo comentado em Python"
+    },
+    {
+      "type": "code",
+      "lang": "python",
+      "title": "app/services/orders.py",
+      "caption": "Separação limpa entre dados validados e regra de negócio.",
+      "highlight_lines": [5, 10],
+      "content": "from dataclasses import dataclass\n\n\n@dataclass(frozen=True)\nclass CreateOrderInput:\n    customer_id: int\n    total_cents: int\n\n\ndef validate_order_total(data: CreateOrderInput) -> int:\n    if data.total_cents <= 0:\n        raise ValueError(\"O valor do pedido deve ser positivo.\")\n    return data.total_cents"
+    },
+    {
+      "type": "table",
+      "caption": "Responsabilidades por camada",
+      "columns": ["Camada", "Responsabilidade", "O que NÃO deve fazer"],
+      "rows": [
+        ["**Router**", "Parsing HTTP, status codes e autenticação", "Executar SQL diretamente"],
+        ["**Service**", "Invariantes e orquestração de domínio", "Depender de `Request` ou headers HTTP"],
+        ["**Repository**", "Consultas SQL parametrizadas e transações", "Decidir regras comerciais complexas"]
+      ]
+    },
+    {
+      "type": "callout",
+      "kind": "erro_comum",
+      "title": "Retornar o modelo ORM direto no response",
+      "text": "Expor entidades do banco diretamente na resposta HTTP vaza colunas sensíveis (como hashes de senha) e acopla a API à migração de tabelas."
+    },
+    {
+      "type": "callout",
+      "kind": "checklist",
+      "title": "Checklist profissional antes de avançar",
+      "items": [
+        "Todo endpoint declara `response_model` explícito.",
+        "Nenhuma consulta SQL vive diretamente dentro da função da rota.",
+        "Regras de negócio podem ser testadas com `pytest` sem subir o servidor HTTP."
+      ]
+    },
+    {
+      "type": "callout",
+      "kind": "conexao",
+      "text": "Na **Parte 2**, vamos conectar este serviço ao PostgreSQL usando transações explícitas e índices compostos."
+    }
+  ]
+}

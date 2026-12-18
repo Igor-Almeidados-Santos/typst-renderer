@@ -1,11 +1,17 @@
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
 from app.image_provider import (
     LocalProceduralCoverImageProvider,
     build_cover_image_provider,
 )
-from app.models import GenerateCoverImageRequest
+
+if TYPE_CHECKING:
+    from app.models import GenerateCoverImageRequest
 
 
-def generate_cover_image_asset(req: GenerateCoverImageRequest) -> tuple[bytes, str, str]:
+def generate_cover_image_asset(req: GenerateCoverImageRequest | Any) -> tuple[bytes, str, str]:
     prompt_used = build_cover_prompt(req)
     provider = build_cover_image_provider()
 
@@ -24,7 +30,7 @@ def generate_cover_image_asset(req: GenerateCoverImageRequest) -> tuple[bytes, s
         return content, mime_type, prompt_with_fallback
 
 
-def build_cover_prompt(req: GenerateCoverImageRequest) -> str:
+def build_cover_prompt(req: GenerateCoverImageRequest | Any) -> str:
     keywords = ", ".join(req.style_keywords) if req.style_keywords else "editorial, clean, professional"
     return (
         "Create a professional book cover background illustration only. "

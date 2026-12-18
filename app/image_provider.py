@@ -1,28 +1,28 @@
+from __future__ import annotations
+
 import base64
 import hashlib
 import json
-import os
 import random
 import struct
 import zlib
-from typing import Iterable, Protocol
+from typing import Any, Iterable, Protocol
 from urllib.request import Request, urlopen
 
-from app.models import GenerateCoverImageRequest
-
+from app.config import get_settings
+from app.security import validate_external_url
 
 Color = tuple[int, int, int]
 
 
 class CoverImageProvider(Protocol):
-    def generate(self, req: GenerateCoverImageRequest, prompt: str) -> tuple[bytes, str]:
+    def generate(self, req: Any, prompt: str) -> tuple[bytes, str]:
         ...
 
 
 def _external_fetch_headers(extra: dict[str, str] | None = None) -> dict[str, str]:
     headers = {
-        "User-Agent": "typst-renderer/1.0",
-        "ngrok-skip-browser-warning": "1",
+        "User-Agent": "typst-renderer/2.0",
     }
     if extra:
         headers.update(extra)
@@ -30,7 +30,7 @@ def _external_fetch_headers(extra: dict[str, str] | None = None) -> dict[str, st
 
 
 class LocalProceduralCoverImageProvider:
-    def generate(self, req: GenerateCoverImageRequest, prompt: str) -> tuple[bytes, str]:
+    def generate(self, req: Any, prompt: str) -> tuple[bytes, str]:
         width, height = _resolve_dimensions(req.aspect_ratio)
         seed = _seed_from_request(req)
         rng = random.Random(seed)
@@ -91,20 +91,31 @@ class LocalProceduralCoverImageProvider:
 
 
 class RemoteHTTPImageProvider:
-    def __init__(self, endpoint_url: str, api_key: str | None = None, timeout: int = 45):
+    def __init__(
+        self,
+        endpoint_url: str,
+        api_key: str | None = None,
+        timeout: int = 45,
+        allow_private_urls: bool = False,
+    ):
         self.endpoint_url = endpoint_url
         self.api_key = api_key
         self.timeout = timeout
+        self.allow_private_urls = allow_private_urls
 
-    def generate(self, req: GenerateCoverImageRequest, prompt: str) -> tuple[bytes, str]:
+    def generate(self, req: Any, prompt: str) -> tuple[bytes, str]:
+        safe_endpoint = validate_external_url(self.endpoint_url, allow_private=self.allow_private_urls)
+        palette_data = req.palette.model_dump() if hasattr(req.palette, "model_dump") else dict(req.palette)
+        typography_data = req.typography.model_dump() if hasattr(req.typography, "model_dump") else dict(req.typography)
+
         payload = {
             "prompt": prompt,
             "book_title": req.book_title,
             "subtitle": req.subtitle,
             "visual_concept": req.visual_concept,
             "illustration_brief": req.illustration_brief,
-            "palette": req.palette.model_dump(),
-            "typography": req.typography.model_dump(),
+            "palette": palette_data,
+            "typography": typography_data,
             "style_keywords": req.style_keywords,
             "aspect_ratio": req.aspect_ratio,
             "output_format": req.output_format,
@@ -122,7 +133,7 @@ class RemoteHTTPImageProvider:
             headers["Authorization"] = f"Bearer {self.api_key}"
 
         request = Request(
-            self.endpoint_url,
+            safe_endpoint,
             data=json.dumps(payload).encode("utf-8"),
             headers=headers,
             method="POST",
@@ -144,7 +155,8 @@ class RemoteHTTPImageProvider:
             return _decode_base64_image(image_b64), mime_type
 
         if image_url:
-            fetch_request = Request(image_url, headers=_external_fetch_headers())
+            safe_image_url = validate_external_url(image_url, allow_private=self.allow_private_urls)
+            fetch_request = Request(safe_image_url, headers=_external_fetch_headers())
             with urlopen(fetch_request, timeout=self.timeout) as response:
                 image_content = response.read()
                 remote_type = (response.headers.get("Content-Type") or "").lower()
@@ -163,6 +175,7 @@ class OpenAIImageAPIProvider:
         quality: str = "high",
         background: str = "opaque",
         compression: int | None = None,
+        allow_private_urls: bool = False,
     ):
         self.api_key = api_key
         self.base_url = base_url.rstrip("/")
@@ -171,10 +184,16 @@ class OpenAIImageAPIProvider:
         self.quality = quality
         self.background = background
         self.compression = compression
+        self.allow_private_urls = allow_private_urls
 
-    def generate(self, req: GenerateCoverImageRequest, prompt: str) -> tuple[bytes, str]:
+    @property
+    def endpoint_url(self) -> str:
+        return f"{self.base_url}/v1/images/generations"
+
+    def generate(self, req: Any, prompt: str) -> tuple[bytes, str]:
+        safe_endpoint = validate_external_url(self.endpoint_url, allow_private=self.allow_private_urls)
         output_format = _normalize_output_format(req.output_format)
-        payload = {
+        payload: dict[str, Any] = {
             "model": self.model,
             "prompt": prompt,
             "size": _openai_image_size(req.aspect_ratio),
@@ -194,7 +213,7 @@ class OpenAIImageAPIProvider:
         )
 
         request = Request(
-            f"{self.base_url}/v1/images",
+            safe_endpoint,
             data=json.dumps(payload).encode("utf-8"),
             headers=headers,
             method="POST",
@@ -217,7 +236,8 @@ class OpenAIImageAPIProvider:
             return _decode_base64_image(image_b64), mime_type
 
         if image_url:
-            fetch_request = Request(image_url, headers=_external_fetch_headers())
+            safe_image_url = validate_external_url(image_url, allow_private=self.allow_private_urls)
+            fetch_request = Request(safe_image_url, headers=_external_fetch_headers())
             with urlopen(fetch_request, timeout=self.timeout) as response:
                 image_content = response.read()
                 remote_type = (response.headers.get("Content-Type") or "").lower()
@@ -227,71 +247,46 @@ class OpenAIImageAPIProvider:
 
 
 def build_cover_image_provider() -> CoverImageProvider:
-    provider_kind = (os.getenv("COVER_IMAGE_PROVIDER") or "").strip().lower()
-    openai_key = (os.getenv("OPENAI_API_KEY") or "").strip()
-    if provider_kind == "openai" or (not provider_kind and openai_key):
-        if openai_key:
-            base_url = (os.getenv("OPENAI_API_BASE_URL") or "https://api.openai.com").strip()
-            model = (os.getenv("OPENAI_IMAGE_MODEL") or "gpt-image-1").strip()
-            timeout = _provider_timeout("OPENAI_IMAGE_TIMEOUT", default=60)
+    settings = get_settings()
+    provider_kind = settings.cover_image_provider
+
+    if provider_kind == "openai" or (not provider_kind and settings.openai_api_key):
+        if settings.openai_api_key:
             quality = _pick_allowed_value(
-                os.getenv("OPENAI_IMAGE_QUALITY"),
+                settings.openai_image_quality,
                 allowed={"auto", "low", "medium", "high"},
                 default="high",
             )
             background = _pick_allowed_value(
-                os.getenv("OPENAI_IMAGE_BACKGROUND"),
+                settings.openai_image_background,
                 allowed={"auto", "opaque", "transparent"},
                 default="opaque",
             )
-            compression = _parse_optional_int(os.getenv("OPENAI_IMAGE_COMPRESSION"), minimum=0, maximum=100)
             return OpenAIImageAPIProvider(
-                api_key=openai_key,
-                base_url=base_url,
-                model=model,
-                timeout=timeout,
+                api_key=settings.openai_api_key,
+                base_url=settings.openai_api_base_url,
+                model=settings.openai_image_model,
+                timeout=settings.openai_image_timeout,
                 quality=quality,
                 background=background,
-                compression=compression,
+                compression=settings.openai_image_compression,
+                allow_private_urls=settings.allow_private_urls,
             )
 
-    endpoint = (os.getenv("COVER_IMAGE_PROVIDER_URL") or "").strip()
-    if endpoint and (provider_kind in ["http", "remote"] or provider_kind != "local"):
-        api_key = (os.getenv("COVER_IMAGE_PROVIDER_API_KEY") or "").strip() or None
-        timeout = _provider_timeout("COVER_IMAGE_PROVIDER_TIMEOUT", default=45)
-        return RemoteHTTPImageProvider(endpoint, api_key=api_key, timeout=timeout)
+    if settings.cover_image_provider_url and (provider_kind in ["http", "remote"] or provider_kind != "local"):
+        return RemoteHTTPImageProvider(
+            settings.cover_image_provider_url,
+            api_key=settings.cover_image_provider_api_key or None,
+            timeout=settings.cover_image_provider_timeout,
+            allow_private_urls=settings.allow_private_urls,
+        )
 
     return LocalProceduralCoverImageProvider()
-
-
-def _provider_timeout(env_name: str, default: int) -> int:
-    raw = (os.getenv(env_name) or "").strip()
-    try:
-        return max(5, int(raw)) if raw else default
-    except ValueError:
-        return default
 
 
 def _pick_allowed_value(value: str | None, allowed: set[str], default: str) -> str:
     normalized = (value or "").strip().lower()
     return normalized if normalized in allowed else default
-
-
-def _parse_optional_int(value: str | None, minimum: int, maximum: int) -> int | None:
-    raw = (value or "").strip()
-    if not raw:
-        return None
-
-    try:
-        parsed = int(raw)
-    except ValueError:
-        return None
-
-    if parsed < minimum:
-        return minimum
-    if parsed > maximum:
-        return maximum
-    return parsed
 
 
 def _decode_base64_image(value: str) -> bytes:
@@ -355,7 +350,7 @@ def _resolve_dimensions(aspect_ratio: str) -> tuple[int, int]:
     return target_width, target_height
 
 
-def _seed_from_request(req: GenerateCoverImageRequest) -> int:
+def _seed_from_request(req: Any) -> int:
     payload = "|".join(
         [
             req.book_title,

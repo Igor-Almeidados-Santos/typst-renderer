@@ -1,32 +1,33 @@
-import os
+from __future__ import annotations
+
 import re
 import time
+from datetime import datetime, timezone
 from pathlib import Path
-from datetime import datetime
 from urllib.parse import quote
-from urllib.request import Request, urlopen
 
-from fastapi import FastAPI, HTTPException, UploadFile, File
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Response, UploadFile
 from fastapi.staticfiles import StaticFiles
 
+from app.config import get_settings
+from app.image_service import generate_cover_image_asset
 from app.models import (
     GenerateCoverImageRequest,
     GenerateCoverImageResponse,
-    UploadCoverOpenAIRequest,
     RenderRequest,
     RenderRequestWrapped,
     RenderResponse,
     TemplatesResponse,
     UploadCoverResponse,
 )
-from app.image_service import generate_cover_image_asset
-from app.renderer import render_typst, list_templates
+from app.renderer import list_templates, render_typst_detailed
+from app.security import CustomThemeCompileError, ThemeValidationError, verify_api_key
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 STORAGE_DIR = BASE_DIR / "storage"
 ASSETS_DIR = BASE_DIR / "assets"
 
-app = FastAPI(title="Typst Renderer API", version="2.0.0")
+app = FastAPI(title="Typst Renderer API", version="3.0.0")
 
 STORAGE_DIR.mkdir(parents=True, exist_ok=True)
 ASSETS_DIR.mkdir(parents=True, exist_ok=True)
@@ -35,13 +36,19 @@ app.mount("/files", StaticFiles(directory=STORAGE_DIR), name="files")
 app.mount("/assets", StaticFiles(directory=ASSETS_DIR), name="assets")
 
 
+def _require_api_key(x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> None:
+    settings = get_settings()
+    if not verify_api_key(x_api_key, settings.api_key):
+        raise HTTPException(status_code=401, detail="X-API-Key ausente ou invalida.")
+
+
 @app.get("/health")
 def health():
     return {"status": "ok"}
 
 
 def _public_base() -> str:
-    return os.getenv("PUBLIC_BASE_URL", "http://127.0.0.1:8000").strip().rstrip("/")
+    return get_settings().normalized_public_base_url
 
 
 def _public_file_url(file_name: str) -> str:
@@ -49,16 +56,7 @@ def _public_file_url(file_name: str) -> str:
 
 
 def _public_asset_url(filename: str) -> str:
-    return f"{_public_base()}/assets/{filename}"
-
-
-def _external_fetch_headers(**extra: str) -> dict[str, str]:
-    headers = {
-        "User-Agent": "typst-renderer/1.0",
-        "ngrok-skip-browser-warning": "1",
-    }
-    headers.update(extra)
-    return headers
+    return f"{_public_base()}/assets/{quote(filename)}"
 
 
 def _safe_name(name: str) -> str:
@@ -101,7 +99,7 @@ def _store_cover_bytes(content: bytes, original_name: str, content_type: str | N
     if ext not in [".png", ".jpg", ".jpeg", ".webp"]:
         raise HTTPException(status_code=400, detail="Formato inválido. Use png/jpg/jpeg/webp.")
 
-    ts = datetime.utcnow().strftime("%Y%m%d%H%M%S")
+    ts = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
     safe_original = _safe_name(Path(original_name).stem or "cover")
     filename = f"cover_{safe_original}_{ts}{ext}"
 
@@ -122,16 +120,14 @@ def get_templates():
     return TemplatesResponse(templates=templates, default=default)
 
 
-@app.post("/upload-cover", response_model=UploadCoverResponse)
+@app.post("/upload-cover", response_model=UploadCoverResponse, dependencies=[Depends(_require_api_key)])
 async def upload_cover(
     file: UploadFile | None = File(default=None),
     cover: UploadFile | None = File(default=None),
     image: UploadFile | None = File(default=None),
     arquivo: UploadFile | None = File(default=None),
 ):
-    """
-    Upload de capa (PNG/JPG/WEBP). Salva em /assets e retorna cover_image_url pública.
-    """
+    """Upload de capa (PNG/JPG/WEBP). Salva em /assets e retorna cover_image_url pública."""
     try:
         upload = _pick_upload_file(file, cover, image, arquivo)
 
@@ -145,46 +141,11 @@ async def upload_cover(
         raise HTTPException(status_code=500, detail=f"Falha no upload: {e}")
 
 
-@app.post("/upload-cover-openai", response_model=UploadCoverResponse)
-async def upload_cover_openai(req: UploadCoverOpenAIRequest):
-    """
-    Upload de capa a partir de openaiFileIdRefs enviados pelo ChatGPT Actions.
-    """
-    try:
-        if not req.openaiFileIdRefs:
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    "openaiFileIdRefs veio vazio. Chame este endpoint apenas quando houver uma imagem "
-                    "real anexada pela conversa e envie essa imagem no parametro openaiFileIdRefs."
-                ),
-            )
-
-        image_ref = next(
-            (
-                item
-                for item in req.openaiFileIdRefs
-                if item.mime_type.lower() in ["image/png", "image/jpeg", "image/jpg", "image/webp"]
-            ),
-            None,
-        )
-        if image_ref is None:
-            raise HTTPException(status_code=400, detail="Nenhuma imagem válida em openaiFileIdRefs.")
-
-        remote_name = image_ref.name or "cover"
-        req_remote = Request(image_ref.download_link, headers=_external_fetch_headers())
-        with urlopen(req_remote, timeout=25) as resp:
-            content = resp.read()
-            content_type = resp.headers.get("Content-Type") or image_ref.mime_type
-
-        return _store_cover_bytes(content, remote_name, content_type)
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Falha no upload via openaiFileIdRefs: {e}")
-
-
-@app.post("/generate-cover-image", response_model=GenerateCoverImageResponse)
+@app.post(
+    "/generate-cover-image",
+    response_model=GenerateCoverImageResponse,
+    dependencies=[Depends(_require_api_key)],
+)
 def generate_cover_image(req: GenerateCoverImageRequest):
     try:
         if req.output_format.lower() not in ["png", "jpg", "jpeg", "webp"]:
@@ -209,33 +170,88 @@ def generate_cover_image(req: GenerateCoverImageRequest):
         raise HTTPException(status_code=500, detail=f"Falha ao gerar imagem: {e}")
 
 
-@app.post("/render-pdf", response_model=RenderResponse)
-def render_pdf(payload: RenderRequest):
+@app.post("/render-pdf", response_model=RenderResponse, dependencies=[Depends(_require_api_key)])
+def render_pdf(payload: RenderRequest, response: Response):
     try:
-        pdf_standard = payload.options.pdf_standard if payload.options else None
-        file_name, warnings = render_typst(payload.template_id, payload.document, pdf_standard)
-        return RenderResponse(success=True, file_url=_public_file_url(file_name), warnings=warnings)
+        opts = payload.options
+        result = render_typst_detailed(
+            payload.template_id,
+            payload.document,
+            opts.pdf_standard if opts else None,
+            paper_size=opts.paper_size if opts else None,
+            custom_theme_typ=opts.custom_theme_typ if opts else None,
+            fallback_to_default_theme=opts.fallback_to_default_theme if opts else False,
+        )
+        for header_name, header_val in result.headers.items():
+            response.headers[header_name] = header_val
+        return RenderResponse(
+            success=True,
+            file_url=_public_file_url(result.file_name),
+            warnings=result.warnings,
+        )
+    except ThemeValidationError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    except CustomThemeCompileError as e:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "message": e.message,
+                "typst_stderr": e.typst_stderr,
+            },
+        )
     except FileNotFoundError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except RuntimeError as e:
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@app.post("/render-pdf-wrapped", response_model=RenderResponse)
-def render_pdf_wrapped(req: RenderRequestWrapped):
+@app.post("/render-pdf-wrapped", response_model=RenderResponse, dependencies=[Depends(_require_api_key)])
+def render_pdf_wrapped(req: RenderRequestWrapped, response: Response):
     try:
         metadata = req.payload.document.get("metadata", {}) if isinstance(req.payload.document, dict) else {}
         mode = metadata.get("mode", "unknown") if isinstance(metadata, dict) else "unknown"
         started = time.perf_counter()
         print(f"[render-pdf-wrapped] start template_id={req.template_id} mode={mode}")
-        pdf_standard = req.payload.options.pdf_standard if req.payload.options else None
-        file_name, warnings = render_typst(req.template_id, req.payload.document, pdf_standard)
+        opts = req.payload.options
+        result = render_typst_detailed(
+            req.template_id,
+            req.payload.document,
+            opts.pdf_standard if opts else None,
+            paper_size=opts.paper_size if opts else None,
+            custom_theme_typ=opts.custom_theme_typ if opts else None,
+            fallback_to_default_theme=opts.fallback_to_default_theme if opts else False,
+        )
+        for header_name, header_val in result.headers.items():
+            response.headers[header_name] = header_val
         elapsed = time.perf_counter() - started
         print(f"[render-pdf-wrapped] done template_id={req.template_id} mode={mode} elapsed={elapsed:.2f}s")
-        return RenderResponse(success=True, file_url=_public_file_url(file_name), warnings=warnings)
+        return RenderResponse(
+            success=True,
+            file_url=_public_file_url(result.file_name),
+            warnings=result.warnings,
+        )
+    except ThemeValidationError as e:
+        print(f"[render-pdf-wrapped] theme-invalid template_id={req.template_id} error={e}")
+        raise HTTPException(status_code=422, detail=str(e))
+    except CustomThemeCompileError as e:
+        print(f"[render-pdf-wrapped] theme-compile-error template_id={req.template_id} error={e.typst_stderr}")
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "message": e.message,
+                "typst_stderr": e.typst_stderr,
+            },
+        )
     except FileNotFoundError as e:
         print(f"[render-pdf-wrapped] fail template_id={req.template_id} error={e}")
         raise HTTPException(status_code=400, detail=str(e))
     except RuntimeError as e:
         print(f"[render-pdf-wrapped] fail template_id={req.template_id} error={e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    settings = get_settings()
+    uvicorn.run("app.main:app", host=settings.api_host, port=settings.api_port, reload=False)

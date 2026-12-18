@@ -1,0 +1,54 @@
+{
+  "metadata": {
+    "book_title": "Arquitetura Prática com FastAPI e PostgreSQL",
+    "author": "Almeida",
+    "language": "pt-BR",
+    "mode": "part",
+    "chapter_number": 1,
+    "chapter_title": "Fundamentos do Ciclo de Requisição HTTP",
+    "part_number": 2,
+    "part_title": "Persistência Segura e Consultas Indexadas no PostgreSQL",
+    "part_summary": "Como desenhar consultas previsíveis, evitar SQL injection e controlar transações por requisição.",
+    "reading_time": "~60 min",
+    "brand_primary": "#1E3A8A",
+    "brand_secondary": "#0F766E",
+    "brand_accent": "#F59E0B",
+    "brand_ink": "#0B1220",
+    "brand_muted": "#475569",
+    "brand_line": "#CBD5E1",
+    "brand_paper": "#FFFFFF",
+    "brand_tint": "#F1F5F9",
+    "font_title": "IBM Plex Sans",
+    "font_body": "IBM Plex Serif",
+    "font_mono": "IBM Plex Mono"
+  },
+  "content": [
+    {
+      "type": "heading",
+      "level": 1,
+      "text": "Transações e índices compostos"
+    },
+    {
+      "type": "paragraph",
+      "text": "No `PostgreSQL`, um índice bem projetado transforma varreduras sequenciais (*Sequential Scans*) em buscas logarítmicas (*Index Scans*), mantendo a latência p95 sob controle."
+    },
+    {
+      "type": "code",
+      "lang": "sql",
+      "title": "migrations/001_orders.sql",
+      "highlight_lines": [8],
+      "content": "CREATE TABLE orders (\n    id BIGSERIAL PRIMARY KEY,\n    customer_id BIGINT NOT NULL,\n    status TEXT NOT NULL DEFAULT 'pending',\n    total_cents INTEGER NOT NULL CHECK (total_cents > 0),\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\nCREATE INDEX idx_orders_customer_created ON orders (customer_id, created_at DESC);"
+    },
+    {
+      "type": "quote",
+      "text": "A simplicidade é pré-requisito para a confiabilidade.",
+      "author": "Edsger W. Dijkstra"
+    },
+    {
+      "type": "callout",
+      "kind": "boa_pratica",
+      "title": "Sempre inspecione o plano de execução",
+      "text": "Rode `EXPLAIN ANALYZE` em dados realistas antes de assumir que o índice criado está sendo utilizado pelo planejador."
+    }
+  ]
+}
