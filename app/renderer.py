@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 import unicodedata
 import uuid
 from dataclasses import dataclass, field
@@ -803,13 +804,44 @@ def _extract_part_sections(blocks: list[Any], limit: int = 8) -> list[str]:
     return sections
 
 
+def _normalize_chapter_parts_field(meta: dict[str, Any]) -> None:
+    """Garante que `chapter_parts` seja sempre lista de dicts `{part_number, part_title, reading_time}`."""
+    raw_parts = meta.get("chapter_parts")
+    if not isinstance(raw_parts, list):
+        return
+    normalized: list[dict[str, Any]] = []
+    for idx, entry in enumerate(raw_parts, start=1):
+        if isinstance(entry, dict):
+            normalized.append(
+                {
+                    "part_number": entry.get("part_number", idx),
+                    "part_title": entry.get("part_title") or entry.get("title") or "",
+                    "reading_time": entry.get("reading_time") or "",
+                }
+            )
+        elif isinstance(entry, str) and entry.strip():
+            text = entry.strip()
+            m = re.match(r"^Parte\s+(\d+)\s*[-—–:]\s*(.+)$", text, flags=re.IGNORECASE)
+            if m:
+                pnum: Any = int(m.group(1))
+                ptitle = m.group(2).strip()
+            else:
+                pnum = idx
+                ptitle = text
+            normalized.append({"part_number": pnum, "part_title": ptitle, "reading_time": ""})
+    meta["chapter_parts"] = normalized
+
+
 def _normalize_content_blocks(doc: dict[str, Any]) -> None:
+    top_meta = doc.get("metadata")
+    if isinstance(top_meta, dict):
+        _normalize_chapter_parts_field(top_meta)
+
     content = doc.get("content")
     if isinstance(content, list):
         _normalize_block_list(content)
-        meta = doc.get("metadata")
-        if isinstance(meta, dict) and not meta.get("part_sections"):
-            meta["part_sections"] = _extract_part_sections(content)
+        if isinstance(top_meta, dict) and not top_meta.get("part_sections"):
+            top_meta["part_sections"] = _extract_part_sections(content)
 
     parts = doc.get("parts")
     if isinstance(parts, list):
@@ -839,10 +871,13 @@ def _normalize_content_blocks(doc: dict[str, Any]) -> None:
             if not isinstance(part, dict):
                 continue
             p_meta = part.get("metadata")
-            if isinstance(p_meta, dict) and not p_meta.get("chapter_parts"):
-                ch_num = p_meta.get("chapter_number")
-                if ch_num in parts_by_chapter:
-                    p_meta["chapter_parts"] = parts_by_chapter[ch_num]
+            if isinstance(p_meta, dict):
+                if p_meta.get("chapter_parts"):
+                    _normalize_chapter_parts_field(p_meta)
+                else:
+                    ch_num = p_meta.get("chapter_number")
+                    if ch_num in parts_by_chapter:
+                        p_meta["chapter_parts"] = parts_by_chapter[ch_num]
 
 
 def _decode_base64_payload(b64_value: str) -> tuple[bytes, str | None]:
@@ -873,6 +908,21 @@ def _resolve_local_asset(raw_path: str, asset_base_dir: Path | None) -> Path | N
         if resolved.exists() and resolved.is_file():
             return resolved
     return None
+
+
+def _read_local_file_bytes(path: Path, retries: int = 3) -> bytes:
+    """Le arquivo local de forma segura mesmo em mounts FUSE (ex.: OneDrive/rclone)."""
+    last_exc: Exception | None = None
+    for attempt in range(retries):
+        try:
+            with path.open("rb") as fh:
+                return fh.read()
+        except OSError as exc:
+            last_exc = exc
+            if attempt < retries - 1:
+                time.sleep(0.25 * (attempt + 1))
+    assert last_exc is not None
+    raise last_exc
 
 
 def _write_cover_image(
@@ -909,7 +959,7 @@ def _write_cover_image(
         if resolved is not None:
             ext = resolved.suffix.lower() if resolved.suffix else ".png"
             out_path = job_dir / f"cover{ext}"
-            shutil.copy2(resolved, out_path)
+            out_path.write_bytes(_read_local_file_bytes(resolved))
             meta["cover_image_path"] = out_path.name
             meta["cover_image_file"] = out_path.name
         elif not (job_dir / str(local_path)).exists():
