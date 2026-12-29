@@ -46,7 +46,9 @@ templates/
   fonts/              # Fontes IBM Plex Sans / Serif / Mono empacotadas
   livro_tecnico_v2/
     main.typ
+    helpers.typ
     theme.typ
+    themes/           # 15 temas editoriais prontos (10 tecnologia + 5 gerais)
 tests/                # Suite pytest automatizada
 build_book.py         # CLI local de compilacao
 .env.example          # Modelo de variaveis de ambiente
@@ -109,6 +111,15 @@ python3 build_book.py examples/demo_livro/ -o dist/demo
 
 # Unificar mesclando os PDFs individuais via pypdf/pikepdf
 python3 build_book.py pasta_do_livro/ --merge-pdfs
+
+# Selecionar um dos 15 temas editoriais embutidos (ex.: tech_06_systems_dossier, gen_01_classic_literary)
+python3 build_book.py pasta_do_livro/ --theme-id tech_06_systems_dossier
+
+# Listar todos os 15 temas editoriais disponíveis
+python3 build_book.py --list-themes
+
+# Usar um arquivo theme.typ customizado (sobrescreve options.theme_id)
+python3 build_book.py pasta_do_livro/ --theme ./meu_tema.typ
 
 # Preservar jobs/<uuid>/ mesmo em sucesso (debug de template)
 python3 build_book.py pasta_do_livro/ --keep-jobs

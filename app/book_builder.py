@@ -35,6 +35,7 @@ class LoadedBookDocument:
     document: dict[str, Any]
     paper_size: str | None = None
     pdf_standard: str | None = None
+    theme_id: str | None = None
     custom_theme_typ: str | None = None
     fallback_to_default_theme: bool = False
 
@@ -79,11 +80,12 @@ class BuildReport:
 
 def unwrap_document_payload(
     raw: dict[str, Any],
-) -> tuple[str, dict[str, Any], str | None, str | None, str | None, bool]:
+) -> tuple[str, dict[str, Any], str | None, str | None, str | None, str | None, bool]:
     """Aceita payload direto (`{metadata, content}`), `RenderRequest` ou `RenderRequestWrapped`."""
     template_id = str(raw.get("template_id") or SUPPORTED_TEMPLATE_ID)
     paper_size: str | None = None
     pdf_standard: str | None = None
+    theme_id: str | None = None
     custom_theme_typ: str | None = None
     fallback_to_default_theme = False
 
@@ -103,6 +105,8 @@ def unwrap_document_payload(
             paper_size = str(opts["paper_size"])
         if opts.get("pdf_standard"):
             pdf_standard = str(opts["pdf_standard"])
+        if isinstance(opts.get("theme_id"), str) and opts["theme_id"].strip():
+            theme_id = opts["theme_id"].strip()
         if isinstance(opts.get("custom_theme_typ"), str) and opts["custom_theme_typ"].strip():
             custom_theme_typ = opts["custom_theme_typ"]
         if opts.get("fallback_to_default_theme"):
@@ -111,7 +115,12 @@ def unwrap_document_payload(
     if not isinstance(doc, dict):
         raise ValueError("JSON nao contem um objeto de documento valido.")
 
-    return template_id, doc, paper_size, pdf_standard, custom_theme_typ, fallback_to_default_theme
+    if theme_id is None and isinstance(doc.get("metadata"), dict):
+        meta_tid = doc["metadata"].get("theme_id")
+        if isinstance(meta_tid, str) and meta_tid.strip():
+            theme_id = meta_tid.strip()
+
+    return template_id, doc, paper_size, pdf_standard, theme_id, custom_theme_typ, fallback_to_default_theme
 
 
 def load_book_documents(input_path: Path) -> list[LoadedBookDocument]:
@@ -135,7 +144,9 @@ def load_book_documents(input_path: Path) -> list[LoadedBookDocument]:
         raw = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(raw, dict):
             continue
-        template_id, doc, paper_size, pdf_standard, custom_theme_typ, fallback_theme = unwrap_document_payload(raw)
+        template_id, doc, paper_size, pdf_standard, theme_id, custom_theme_typ, fallback_theme = (
+            unwrap_document_payload(raw)
+        )
         loaded.append(
             LoadedBookDocument(
                 source_path=path,
@@ -143,6 +154,7 @@ def load_book_documents(input_path: Path) -> list[LoadedBookDocument]:
                 document=doc,
                 paper_size=paper_size,
                 pdf_standard=pdf_standard,
+                theme_id=theme_id,
                 custom_theme_typ=custom_theme_typ,
                 fallback_to_default_theme=fallback_theme,
             )
@@ -448,6 +460,7 @@ def build_book(
     input_path: Path,
     *,
     cover_path: Path | None = None,
+    theme_id: str | None = None,
     theme_path: Path | None = None,
     fallback_to_default_theme: bool = False,
     output_dir: Path | None = None,
@@ -478,6 +491,7 @@ def build_book(
             return build_book(
                 tmp_root,
                 cover_path=cover_path,
+                theme_id=theme_id,
                 theme_path=theme_path,
                 fallback_to_default_theme=fallback_to_default_theme,
                 output_dir=output_dir or default_zip_out,
@@ -496,8 +510,9 @@ def build_book(
     docs = load_book_documents(input_path)
     json_root_dir = Path(os.path.commonpath([d.source_path.parent.resolve() for d in docs]))
 
-    # Resolve tema customizado: --theme > options.custom_theme_typ no JSON > theme.typ na pasta
+    # Precedencia de tema: --theme > options.custom_theme_typ > --theme-id > options.theme_id > theme.typ local
     book_custom_theme: str | None = None
+    book_theme_id: str | None = theme_id
     book_fallback_theme = fallback_to_default_theme
     if theme_path is not None:
         resolved_theme = theme_path.resolve()
@@ -514,7 +529,18 @@ def build_book(
                 if on_progress:
                     on_progress(f"[tema] Usando custom_theme_typ de {d.source_path.name}")
                 break
-        if book_custom_theme is None:
+        if book_custom_theme is None and book_theme_id is None:
+            for d in docs:
+                if d.theme_id:
+                    book_theme_id = d.theme_id
+                    book_fallback_theme = book_fallback_theme or d.fallback_to_default_theme
+                    if on_progress:
+                        on_progress(f"[tema] Usando theme_id '{book_theme_id}' de {d.source_path.name}")
+                    break
+        elif book_custom_theme is None and book_theme_id is not None and on_progress:
+            on_progress(f"[tema] Usando theme_id: {book_theme_id}")
+
+        if book_custom_theme is None and book_theme_id is None:
             local_theme = json_root_dir / "theme.typ"
             if local_theme.exists() and local_theme.is_file():
                 book_custom_theme = local_theme.read_text(encoding="utf-8")
@@ -578,6 +604,7 @@ def build_book(
                 asset_base_dir=item.source_path.parent,
                 cleanup_job=cleanup_job,
                 timeout_seconds=timeout_seconds,
+                theme_id=book_theme_id or item.theme_id,
                 custom_theme_typ=item.custom_theme_typ or book_custom_theme,
                 fallback_to_default_theme=book_fallback_theme or item.fallback_to_default_theme,
             )
@@ -641,6 +668,7 @@ def build_book(
                     asset_base_dir=item.source_path.parent,
                     cleanup_job=cleanup_job,
                     timeout_seconds=timeout_seconds,
+                    theme_id=book_theme_id or item.theme_id,
                     custom_theme_typ=item.custom_theme_typ or book_custom_theme,
                     fallback_to_default_theme=book_fallback_theme or item.fallback_to_default_theme,
                 )
@@ -683,6 +711,7 @@ def build_book(
                     asset_base_dir=base_dir,
                     cleanup_job=cleanup_job,
                     timeout_seconds=timeout_seconds,
+                    theme_id=book_theme_id,
                     custom_theme_typ=book_custom_theme,
                     fallback_to_default_theme=book_fallback_theme,
                 )

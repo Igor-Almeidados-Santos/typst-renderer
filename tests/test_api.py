@@ -22,6 +22,13 @@ def test_health_and_templates():
     tpl = client.get("/templates")
     assert tpl.status_code == 200
     assert tpl.json()["default"] == "livro_tecnico_v2"
+    assert len(tpl.json()["themes"]) == 15
+
+    themes_resp = client.get("/themes")
+    assert themes_resp.status_code == 200
+    assert len(themes_resp.json()["themes"]) == 15
+    assert "tech_06_systems_dossier" in themes_resp.json()["themes"]
+    assert "gen_05_mythic_codex" in themes_resp.json()["themes"]
 
 
 def test_chatgpt_endpoint_removed():
@@ -120,6 +127,54 @@ def test_wrapped_custom_theme_valid_error_422_and_fallback_200():
                     "custom_theme_typ": BROKEN_SYNTAX_CUSTOM_THEME,
                     "fallback_to_default_theme": True,
                 },
+            },
+        },
+    )
+    assert r_fb.status_code == 200
+    assert r_fb.headers.get("X-Theme-Fallback") == "true"
+    assert r_fb.headers.get("X-Theme-Error")
+
+
+@pytest.mark.skipif(shutil.which("typst") is None, reason="typst CLI nao disponivel")
+def test_wrapped_theme_id_selection_and_fallback():
+    client = TestClient(app)
+    base_doc = {
+        "metadata": {"book_title": "API Theme ID", "author": "Almeida", "mode": "part"},
+        "content": [{"type": "paragraph", "text": "Texto com `theme_id`."}],
+    }
+
+    r_ok = client.post(
+        "/render-pdf-wrapped",
+        json={
+            "template_id": "livro_tecnico_v2",
+            "payload": {
+                "document": base_doc,
+                "options": {"paper_size": "A4", "theme_id": "tech_06_systems_dossier"},
+            },
+        },
+    )
+    assert r_ok.status_code == 200
+    assert r_ok.headers.get("X-Theme-Fallback") is None
+
+    r_bad = client.post(
+        "/render-pdf-wrapped",
+        json={
+            "template_id": "livro_tecnico_v2",
+            "payload": {
+                "document": base_doc,
+                "options": {"theme_id": "nao_existe", "fallback_to_default_theme": False},
+            },
+        },
+    )
+    assert r_bad.status_code == 422
+
+    r_fb = client.post(
+        "/render-pdf-wrapped",
+        json={
+            "template_id": "livro_tecnico_v2",
+            "payload": {
+                "document": base_doc,
+                "options": {"theme_id": "nao_existe", "fallback_to_default_theme": True},
             },
         },
     )

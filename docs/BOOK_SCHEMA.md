@@ -64,10 +64,15 @@ Aceita strings hex `#RRGGBB` (convertidas automaticamente para RGB):
   - `font_body`: `"IBM Plex Serif"`
   - `font_mono`: `"IBM Plex Mono"`
 
-### Opções de página (`options`)
+### Opções de página e tema (`options`)
 
 - `paper_size`: `"A4"` (padrão), `"A5"`, `"letter"`, `"6x9"`, `"trade"`, `"royal"`.
 - `pdf_standard`: opcional (ex.: `"1.7"`, `"a-2b"`).
+- `theme_id`: seleciona um dos **15 temas editoriais prontos** em `templates/livro_tecnico_v2/themes/<theme_id>.typ` (100% dinâmicos via `palette(meta)` e `paper-dims(options)`). Consulte a lista ativa em `GET /themes` ou `python3 build_book.py --list-themes`:
+  - **Tecnologia (10):** `tech_01_swiss_blueprint`, `tech_02_terminal_manual`, `tech_03_code_atelier`, `tech_04_academic_monograph`, `tech_05_field_handbook`, `tech_06_systems_dossier`, `tech_07_cyber_warroom`, `tech_08_data_lab`, `tech_09_product_studio`, `tech_10_dev_cookbook`.
+  - **Geral / Multitemático (5):** `gen_01_classic_literary`, `gen_02_executive_brief`, `gen_03_chronicle_archive`, `gen_04_practical_atlas`, `gen_05_mythic_codex`.
+- `custom_theme_typ`: código-fonte Typst completo opcional (máx. 64 KB, validado por scanner de segurança e compilado em sandbox `--root`). Quando informado, sobrescreve `theme_id`.
+- `fallback_to_default_theme`: `bool` (padrão `false`). Se `true` e `custom_theme_typ` ou `theme_id` falhar, compila com o `theme.typ` padrão retornando `X-Theme-Fallback: true` e `X-Theme-Error`.
 
 ---
 

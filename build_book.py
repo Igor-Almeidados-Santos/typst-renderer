@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 
 from app.book_builder import build_book
-from app.renderer import SUPPORTED_PAPER_SIZES
+from app.renderer import SUPPORTED_PAPER_SIZES, list_themes
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -27,8 +27,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "input_path",
+        nargs="?",
         type=Path,
+        default=None,
         help="Pasta do livro com arquivos .json, arquivo .zip ou unico .json.",
+    )
+    parser.add_argument(
+        "--list-themes",
+        action="store_true",
+        help="Lista os identificadores de temas editoriais disponiveis e encerra.",
     )
     parser.add_argument(
         "-c",
@@ -38,10 +45,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Caminho local da imagem de capa (PNG/JPG/WEBP). Se omitido, detecta capa.png/cover.png na pasta.",
     )
     parser.add_argument(
+        "--theme-id",
+        default=None,
+        help="Identificador de tema embutido (ex.: tech_06_systems_dossier, gen_01_classic_literary).",
+    )
+    parser.add_argument(
         "--theme",
         type=Path,
         default=None,
-        help="Caminho de um arquivo theme.typ customizado (tambem aceita custom_theme_typ no JSON ou theme.typ na pasta).",
+        help="Caminho de um arquivo theme.typ customizado (sobrescreve --theme-id).",
     )
     parser.add_argument(
         "--fallback-theme",
@@ -124,10 +136,22 @@ def _format_size(path: Path) -> str:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
 
+    if args.list_themes:
+        themes = list_themes()
+        print(f"Temas editoriais disponiveis ({len(themes)}):")
+        for tid in themes:
+            print(f"  - {tid}")
+        return 0
+
+    if args.input_path is None:
+        print("[ERRO] Informe input_path (pasta de JSONs, .zip ou .json) ou use --list-themes.", file=sys.stderr)
+        return 2
+
     try:
         report = build_book(
             args.input_path,
             cover_path=args.cover,
+            theme_id=args.theme_id,
             theme_path=args.theme,
             fallback_to_default_theme=args.fallback_theme,
             output_dir=args.output_dir,

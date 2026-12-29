@@ -20,7 +20,7 @@ from app.models import (
     TemplatesResponse,
     UploadCoverResponse,
 )
-from app.renderer import list_templates, render_typst_detailed
+from app.renderer import list_templates, list_themes, render_typst_detailed
 from app.security import CustomThemeCompileError, ThemeValidationError, verify_api_key
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -117,7 +117,12 @@ def _store_cover_bytes(content: bytes, original_name: str, content_type: str | N
 def get_templates():
     templates = list_templates()
     default = "livro_tecnico_v2" if "livro_tecnico_v2" in templates else ""
-    return TemplatesResponse(templates=templates, default=default)
+    return TemplatesResponse(templates=templates, default=default, themes=list_themes())
+
+
+@app.get("/themes")
+def get_themes():
+    return {"themes": list_themes(), "default": "default"}
 
 
 @app.post("/upload-cover", response_model=UploadCoverResponse, dependencies=[Depends(_require_api_key)])
@@ -179,6 +184,7 @@ def render_pdf(payload: RenderRequest, response: Response):
             payload.document,
             opts.pdf_standard if opts else None,
             paper_size=opts.paper_size if opts else None,
+            theme_id=opts.theme_id if opts else None,
             custom_theme_typ=opts.custom_theme_typ if opts else None,
             fallback_to_default_theme=opts.fallback_to_default_theme if opts else False,
         )
@@ -218,6 +224,7 @@ def render_pdf_wrapped(req: RenderRequestWrapped, response: Response):
             req.payload.document,
             opts.pdf_standard if opts else None,
             paper_size=opts.paper_size if opts else None,
+            theme_id=opts.theme_id if opts else None,
             custom_theme_typ=opts.custom_theme_typ if opts else None,
             fallback_to_default_theme=opts.fallback_to_default_theme if opts else False,
         )

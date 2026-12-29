@@ -38,6 +38,8 @@ FONTS_DIR = TEMPLATES_DIR / "fonts"
 JOBS_DIR = BASE_DIR / "jobs"
 STORAGE_DIR = BASE_DIR / "storage"
 SUPPORTED_TEMPLATE_ID = "livro_tecnico_v2"
+THEMES_DIR = TEMPLATES_DIR / SUPPORTED_TEMPLATE_ID / "themes"
+THEME_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_]{0,63}$")
 MAX_ERROR_TEXT_CHARS = 4000
 HEX_COLOR_RE = re.compile(r"^#?([0-9A-Fa-f]{6})$")
 
@@ -404,6 +406,33 @@ def list_templates() -> list[str]:
 
     only = TEMPLATES_DIR / SUPPORTED_TEMPLATE_ID
     return [SUPPORTED_TEMPLATE_ID] if only.exists() and only.is_dir() else []
+
+
+def list_themes() -> list[str]:
+    """Retorna os identificadores de temas embutidos em templates/livro_tecnico_v2/themes/."""
+    if not THEMES_DIR.exists() or not THEMES_DIR.is_dir():
+        return []
+    return sorted(
+        p.stem
+        for p in THEMES_DIR.iterdir()
+        if p.is_file() and p.suffix.lower() == ".typ" and THEME_ID_RE.match(p.stem)
+    )
+
+
+def resolve_theme_file(theme_id: str) -> Path:
+    """Valida e resolve `<theme_id>.typ` dentro de `THEMES_DIR` sem risco de path traversal."""
+    cleaned = (theme_id or "").strip()
+    if not THEME_ID_RE.match(cleaned):
+        raise ThemeValidationError(
+            f"theme_id invalido: '{theme_id}'. Use apenas letras minusculas, digitos e underscore."
+        )
+    candidate = (THEMES_DIR / f"{cleaned}.typ").resolve()
+    if candidate.parent != THEMES_DIR.resolve() or not candidate.exists() or not candidate.is_file():
+        available = ", ".join(list_themes()) or "nenhum"
+        raise ThemeValidationError(
+            f"theme_id '{cleaned}' nao encontrado. Temas disponiveis: {available}."
+        )
+    return candidate
 
 
 def _extension_from_content_type(content_type: str | None) -> str | None:
@@ -1127,16 +1156,16 @@ def render_typst_detailed(
     cleanup_job: bool | None = None,
     extra_font_paths: list[Path] | None = None,
     timeout_seconds: int | None = None,
+    theme_id: str | None = None,
     custom_theme_typ: str | None = None,
     fallback_to_default_theme: bool = False,
 ) -> RenderResult:
-    """Compila um documento estruturado em PDF via Typst com suporte a `custom_theme_typ`.
+    """Compila um documento estruturado em PDF via Typst com suporte a `theme_id` e `custom_theme_typ`.
 
-    - Valida e isola `custom_theme_typ` com scanner de seguranca e `--root <job_dir>`.
-    - Em falha de compilacao do tema customizado:
-      - `fallback_to_default_theme=False`: levanta `CustomThemeCompileError` (HTTP 422).
-      - `fallback_to_default_theme=True`: recompila com `theme.typ` padrao e preenche
-        `headers["X-Theme-Fallback"] = "true"` e `headers["X-Theme-Error"]`.
+    Precedencia de tema:
+      1. `custom_theme_typ` (sobrescreve `theme_id`, validado e isolado com `--root <job_dir>`).
+      2. `theme_id` (carrega `templates/livro_tecnico_v2/themes/<theme_id>.typ`).
+      3. `theme.typ` padrao de `livro_tecnico_v2`.
     """
     ensure_dirs()
     settings = get_settings()
@@ -1147,19 +1176,40 @@ def render_typst_detailed(
     if not template_dir.exists():
         raise FileNotFoundError(f"Template não encontrado: {effective_template}")
 
-    # Permite tambem custom_theme_typ vindo dentro de document.options
+    # Permite tambem custom_theme_typ/theme_id vindo dentro de document.options (ou metadata.theme_id)
     doc_options = document.get("options") if isinstance(document, dict) and isinstance(document.get("options"), dict) else {}
-    effective_custom_theme = custom_theme_typ if custom_theme_typ is not None else doc_options.get("custom_theme_typ")
+    doc_meta = document.get("metadata") if isinstance(document, dict) and isinstance(document.get("metadata"), dict) else {}
+
+    raw_custom = custom_theme_typ if custom_theme_typ is not None else doc_options.get("custom_theme_typ")
+    effective_custom_theme = raw_custom if isinstance(raw_custom, str) and raw_custom.strip() else None
+
+    raw_theme_id = theme_id if theme_id is not None else (doc_options.get("theme_id") or doc_meta.get("theme_id"))
+    effective_theme_id = str(raw_theme_id).strip() if isinstance(raw_theme_id, str) and raw_theme_id.strip() else None
+
     effective_fallback = bool(
         fallback_to_default_theme or doc_options.get("fallback_to_default_theme", False)
     )
 
+    warnings: list[str] = []
+    selected_theme_file: Path | None = None
+
     if effective_custom_theme is not None:
         validate_custom_theme(effective_custom_theme)
+    elif effective_theme_id is not None:
+        try:
+            selected_theme_file = resolve_theme_file(effective_theme_id)
+        except ThemeValidationError as exc:
+            if effective_fallback:
+                err_summary = _sanitize_header_value(str(exc))
+                response_headers["X-Theme-Fallback"] = "true"
+                response_headers["X-Theme-Error"] = err_summary
+                warnings.append(f"{exc} Fallback para theme.typ padrao aplicado.")
+            else:
+                raise
 
     doc = copy.deepcopy(document) if isinstance(document, dict) else {}
 
-    warnings = validate_document(doc)
+    warnings.extend(validate_document(doc))
     if template_id != effective_template:
         warnings.append(
             f"template_id '{template_id}' ignorado; renderizacao forçada para '{effective_template}'."
@@ -1173,12 +1223,13 @@ def render_typst_detailed(
     cleaned_options = {
         k: v
         for k, v in (doc.get("options") if isinstance(doc.get("options"), dict) else {}).items()
-        if k not in {"custom_theme_typ", "fallback_to_default_theme"}
+        if k not in {"custom_theme_typ", "fallback_to_default_theme", "theme_id"}
     }
     doc["options"] = {
         **cleaned_options,
         "paper_size": normalized_paper,
         "pdf_standard": pdf_standard,
+        "theme_id": effective_theme_id if effective_custom_theme is None else None,
     }
 
     _normalize_color_payload(doc)
@@ -1195,9 +1246,11 @@ def render_typst_detailed(
         if item.is_file():
             shutil.copy2(item, target)
 
-    # Sobrescreve theme.typ apenas dentro do diretorio isolado do job
+    # Aplica tema selecionado (custom_theme_typ > theme_id > theme.typ padrao) apenas no job isolado
     if effective_custom_theme is not None:
         (job_dir / "theme.typ").write_text(effective_custom_theme, encoding="utf-8")
+    elif selected_theme_file is not None:
+        shutil.copy2(selected_theme_file, job_dir / "theme.typ")
 
     # Prepara capa e midias/diagramas antes de escrever input.json
     warnings.extend(
@@ -1338,6 +1391,7 @@ def render_typst(
     cleanup_job: bool | None = None,
     extra_font_paths: list[Path] | None = None,
     timeout_seconds: int | None = None,
+    theme_id: str | None = None,
     custom_theme_typ: str | None = None,
     fallback_to_default_theme: bool = False,
 ) -> tuple[str, list[str]]:
@@ -1352,6 +1406,7 @@ def render_typst(
         cleanup_job=cleanup_job,
         extra_font_paths=extra_font_paths,
         timeout_seconds=timeout_seconds,
+        theme_id=theme_id,
         custom_theme_typ=custom_theme_typ,
         fallback_to_default_theme=fallback_to_default_theme,
     )

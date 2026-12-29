@@ -296,13 +296,29 @@
   }
 }
 
+#let _coerce-rich-str(value) = {
+  if value == none {
+    ""
+  } else if type(value) == str {
+    value
+  } else if type(value) == array {
+    value.map(x => _coerce-rich-str(x)).filter(x => x != "").join(" · ")
+  } else if type(value) == dictionary {
+    let t = safe(value.at("title", default: ""), "")
+    let d = safe(value.at("text", default: value.at("body", default: "")), "")
+    if t != "" and d != "" { "**" + str(t) + ":** " + str(d) } else { str(t) + str(d) }
+  } else {
+    str(value)
+  }
+}
+
 #let render-rich(value, meta: (:), dark: false) = {
   if value == none {
     []
   } else {
     let p = palette(meta)
-    let s = if type(value) == str { value } else { str(value) }
-    _render-rich-rec(s, p, dark: dark, depth: 0)
+    let s = _coerce-rich-str(value)
+    if s == "" { [] } else { _render-rich-rec(s, p, dark: dark, depth: 0) }
   }
 }
 
@@ -418,6 +434,79 @@
         }
       }
     ]
+  }
+}
+
+// Utilitario para contagem de linhas de um bloco de codigo (para breakable: line-count > 22)
+#let code-line-count(block) = {
+  let content = str(block.at("content", default: block.at("code", default: "")))
+  if content == "" { 0 } else { content.split("\n").len() }
+}
+
+// Utilitario para construir tabelas sem exigir operador spread (`..`) nos temas
+#let build-table(
+  columns: 1,
+  stroke: none,
+  fill: none,
+  inset: (x: 7pt, y: 6pt),
+  align: left + horizon,
+  header-cells: (),
+  body-cells: (),
+) = {
+  if header-cells.len() > 0 {
+    table(
+      columns: columns,
+      stroke: stroke,
+      fill: fill,
+      inset: inset,
+      align: align,
+      table.header(..header-cells),
+      ..body-cells,
+    )
+  } else {
+    table(
+      columns: columns,
+      stroke: stroke,
+      fill: fill,
+      inset: inset,
+      align: align,
+      ..body-cells,
+    )
+  }
+}
+
+// Formata texto de cabecalho de heading com numeracao opcional
+#let format-heading-title(it) = {
+  if it.numbering != none {
+    counter(heading).display(it.numbering) + " " + it.body
+  } else {
+    it.body
+  }
+}
+
+// Calcula alpha normalizado (0..255) e fill translucido dinamico a partir de p.ink
+#let resolve-overlay-alpha(meta, default: 185) = {
+  let raw = meta.at("cover_overlay_alpha", default: default)
+  if type(raw) == int or type(raw) == float {
+    calc.max(0, calc.min(255, int(raw)))
+  } else {
+    default
+  }
+}
+
+#let overlay-color(base-color, alpha) = {
+  let a = calc.max(0, calc.min(255, int(alpha)))
+  let transp = calc.round((255 - a) / 255 * 100) * 1%
+  base-color.transparentize(transp)
+}
+
+#let format-item-str(item) = {
+  if type(item) == dictionary {
+    let t = safe(item.at("title", default: ""), "")
+    let d = safe(item.at("text", default: item.at("body", default: "")), "")
+    if t != "" and d != "" { "**" + t + ":** " + d } else { t + d }
+  } else {
+    str(item)
   }
 }
 

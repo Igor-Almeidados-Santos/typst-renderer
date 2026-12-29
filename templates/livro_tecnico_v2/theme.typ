@@ -21,6 +21,10 @@
     ""
   }
   let heading_numbering = meta.at("heading_numbering", default: none)
+  let h_off = meta.at("_heading_offset", default: 0)
+  let h1_lvl = 1 + h_off
+  let h2_lvl = 2 + h_off
+  let h3_lvl = 3 + h_off
 
   set page(
     width: dims.width,
@@ -48,8 +52,27 @@
   set text(font: p.font_body, size: dims.body_size, fill: p.body, lang: "pt", region: "br", hyphenate: true)
   set par(justify: true, leading: 0.68em, spacing: 0.9em)
   set heading(numbering: heading_numbering)
-  show heading: set block(sticky: true)
-  show raw.where(block: true): set text(font: p.font_mono, size: dims.code_size, fill: p.ink)
+  show heading.where(level: h1_lvl): it => {
+    v(7mm, weak: true)
+    block(sticky: true)[
+      #text(font: p.font_heading, size: 16.5pt, weight: "bold", fill: p.heading)[#format-heading-title(it)]
+      #v(-2pt)
+      #line(length: 28mm, stroke: (paint: p.heading_rule, thickness: 1.8pt))
+    ]
+  }
+  show heading.where(level: h2_lvl): it => {
+    v(5mm, weak: true)
+    block(sticky: true)[
+      #text(font: p.font_heading, size: 13.2pt, weight: "bold", fill: p.heading)[#format-heading-title(it)]
+    ]
+  }
+  show heading.where(level: h3_lvl): it => {
+    v(3.5mm, weak: true)
+    block(sticky: true)[
+      #text(font: p.font_heading, size: 11pt, weight: "bold", fill: p.heading_muted)[#format-heading-title(it)]
+    ]
+  }
+  show raw.where(block: true): set text(font: p.font_mono, size: dims.code_size, fill: p.ink, hyphenate: false)
   show figure.caption: it => [
     #set text(font: p.font_title, size: 8.8pt, fill: p.muted, style: "italic")
     #it
@@ -495,7 +518,7 @@
         ]
       ]
 
-      #if type(pt_sections) == array and pt_sections.len() > 0 [
+      #if meta.at("show_part_outline", default: true) and type(pt_sections) == array and pt_sections.len() > 0 [
         #v(8mm)
         #block(
           width: 100%,
@@ -606,6 +629,9 @@
   let title = safe(block.at("title", default: block.at("filename", default: "")), "")
   let caption = block.at("caption", default: none)
 
+  let line-count = code-line-count(block)
+
+  set text(hyphenate: false)
   std.block(
     width: 100%,
     inset: 0pt,
@@ -613,7 +639,7 @@
     stroke: (paint: code_border, thickness: 0.8pt),
     fill: code_surface,
     clip: true,
-    breakable: true,
+    breakable: line-count > 22,
   )[
     #std.block(
       width: 100%,
@@ -677,7 +703,7 @@
       caption: if caption == none or caption == "" { none } else { [#render-rich(caption, meta: meta)] },
       kind: table,
     )[
-      #table(
+      #build-table(
         columns: columns.len(),
         stroke: (x, y) => (
           top: if y == 0 { (paint: p.primary, thickness: 1.2pt) } else { (paint: p.line, thickness: 0.5pt) },
@@ -694,8 +720,8 @@
         },
         inset: (x: 7pt, y: 6pt),
         align: left + horizon,
-        table.header(..header_cells),
-        ..body_cells,
+        header-cells: header_cells,
+        body-cells: body_cells,
       )
     ]
   }

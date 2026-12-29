@@ -8,13 +8,17 @@ class RenderOptions(BaseModel):
         description="Tamanho da pagina suportado pelo template: A4, A5, letter, 6x9, trade, royal.",
     )
     pdf_standard: Optional[str] = Field(default=None)
+    theme_id: Optional[str] = Field(
+        default=None,
+        description="Identificador de um tema embutido em templates/livro_tecnico_v2/themes/<theme_id>.typ.",
+    )
     custom_theme_typ: Optional[str] = Field(
         default=None,
-        description="Codigo-fonte Typst completo de um theme.typ customizado (max. 64 KB).",
+        description="Codigo-fonte Typst completo de um theme.typ customizado (max. 64 KB). Sobrescreve theme_id.",
     )
     fallback_to_default_theme: bool = Field(
         default=False,
-        description="Quando True, recompila com o theme.typ padrao se o tema customizado falhar.",
+        description="Quando True, recompila com o theme.typ padrao se o tema customizado ou theme_id falhar.",
     )
 
 
@@ -43,6 +47,7 @@ class RenderResponse(BaseModel):
 class TemplatesResponse(BaseModel):
     templates: List[str]
     default: str
+    themes: List[str] = Field(default_factory=list)
 
 
 class UploadCoverResponse(BaseModel):

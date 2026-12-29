@@ -12,48 +12,29 @@
 #let content = data.at("content", default: ())
 #let parts = data.at("parts", default: ())
 
-// Injeta options em meta._options para que render-cover/render-toc/render-part-opening
-// possam resolver paper-dims(meta._options) com assinatura limpa de 1-2 argumentos.
-#let with-options(m, opts, register_outline: false) = {
+// Injeta options e heading_offset em meta para que os temas possam resolver
+// paper-dims(meta._options) e estilizar headings via show heading.where(level: ...).
+#let with-options(m, opts, register_outline: false, heading_offset: 0) = {
   let copy_m = m
   copy_m.insert("_options", opts)
   copy_m.insert("_register_outline", register_outline)
+  copy_m.insert("_heading_offset", heading_offset)
   copy_m
 }
 
-#let meta = with-options(raw_meta, options)
+#let meta = with-options(raw_meta, options, heading_offset: 0)
 #let p = palette(meta)
 #set text(font: p.font_body, lang: "pt", region: "br", hyphenate: true)
 
 #let mode = lower(str(meta.at("mode", default: "part"))) // cover | toc | part | book
 #let root_heading_numbering = meta.at("heading_numbering", default: none)
 
-// Heading estilizado respeitando heading_numbering e render-rich
+// Heading semantico puro: toda a estetica de H1/H2/H3 e controlada por apply-page-setup no tema
 #let render-heading(blk, m, heading-offset: 0) = {
-  let pal = palette(m)
   let raw_level = blk.at("level", default: 1)
   let level = raw_level + heading-offset
   let title = blk.at("text", default: "")
-  let size = if raw_level <= 1 { 16.5pt } else if raw_level == 2 { 13.2pt } else { 11pt }
-  let color = if raw_level <= 2 { pal.heading } else { pal.heading_muted }
-  let top_gap = if raw_level <= 1 { 7mm } else if raw_level == 2 { 5mm } else { 3.5mm }
-
-  v(top_gap, weak: true)
-  block(sticky: true)[
-    #show heading: it => {
-      let num = if it.numbering != none {
-        counter(heading).display(it.numbering) + " "
-      } else {
-        ""
-      }
-      text(font: pal.font_heading, size: size, weight: "bold", fill: color)[#num#it.body]
-    }
-    #heading(level: level)[#render-rich(title, meta: m)]
-    #if raw_level == 1 [
-      #v(-2pt)
-      #line(length: 28mm, stroke: (paint: pal.heading_rule, thickness: 1.8pt))
-    ]
-  ]
+  heading(level: level)[#render-rich(title, meta: m)]
 }
 
 // Renderizador de lista padrao com render-rich
@@ -177,7 +158,7 @@
     if not p_raw_meta.keys().contains("heading_numbering") {
       merged_meta.insert("heading_numbering", root_heading_numbering)
     }
-    let p_meta = with-options(merged_meta, options, register_outline: true)
+    let p_meta = with-options(merged_meta, options, register_outline: true, heading_offset: 2)
 
     render-part-opening(p_meta, p_content)
     apply-page-setup(p_meta, options, [
